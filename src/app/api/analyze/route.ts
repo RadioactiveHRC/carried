@@ -1,6 +1,7 @@
 // POST /api/analyze  { url: "https://docs.google.com/document/d/..." }
 import { getToken } from "next-auth/jwt";
-import { DriveError, extractFileId, getFileInfo, listRevisions } from "@/lib/drive";
+import { attribute, type Analysis } from "@/lib/attribution";
+import { DriveError, extractFileId, fetchRevisionTexts, getFileInfo, listRevisions } from "@/lib/drive";
 
 // Big docs can take a while to download, so allow up to 60 seconds.
 export const maxDuration = 60;
@@ -37,12 +38,17 @@ export async function POST(req: Request) {
     const accessToken = await readAccessToken(req);
     const file = await getFileInfo(accessToken, fileId);
     const { revisions, truncated } = await listRevisions(accessToken, fileId);
+    const withText = await fetchRevisionTexts(accessToken, revisions);
+    const { people, events } = attribute(withText, { truncated });
 
-    return Response.json({
-      file,
+    const analysis: Analysis = {
+      file: { id: file.id, name: file.name },
+      revisionCount: revisions.length,
       truncated,
-      revisions: revisions.map((r) => ({ id: r.id, modifiedTime: r.modifiedTime, author: r.author })),
-    });
+      people,
+      events,
+    };
+    return Response.json(analysis);
   } catch (err) {
     const e = err instanceof DriveError ? err : new DriveError("Something went wrong.", 500);
     if (!(err instanceof DriveError)) console.error(err);

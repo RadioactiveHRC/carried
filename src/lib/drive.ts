@@ -1,6 +1,6 @@
 // Everything that talks to Google Drive lives here.
 import { google } from "googleapis";
-import { personFromUser, type Person } from "./attribution";
+import { personFromUser, type Person, type RevisionInput } from "./attribution";
 
 /** Google returns revisions in pages; we ask for the biggest page. */
 const PAGE_SIZE = 200;
@@ -120,4 +120,35 @@ export async function listRevisions(
   all.sort((a, b) => a.modifiedTime.localeCompare(b.modifiedTime));
   const truncated = all.length > MAX_REVISIONS;
   return { revisions: truncated ? all.slice(-MAX_REVISIONS) : all, truncated };
+}
+
+/** How many revision downloads we run at the same time. */
+const MAX_PARALLEL_DOWNLOADS = 6;
+
+/** Download each revision as plain text, a few at a time. */
+export async function fetchRevisionTexts(
+  accessToken: string,
+  revisions: RevisionMeta[],
+): Promise<RevisionInput[]> {
+  const results: RevisionInput[] = new Array(revisions.length);
+  let next = 0;
+
+  // Each "worker" keeps grabbing the next revision until none are left.
+  async function worker() {
+    while (next < revisions.length) {
+      const i = next++;
+      const rev = revisions[i];
+      if (!rev.textUrl) throw new DriveError("Google didn't give us this doc's text.", 502);
+
+      const res = await fetch(rev.textUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!res.ok) throw toDriveError({ status: res.status });
+      // Google adds an invisible "byte order mark" at the start; drop it.
+      const text = (await res.text()).replace(/^\uFEFF/, "");
+      results[i] = { id: rev.id, modifiedTime: rev.modifiedTime, author: rev.author, text };
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(MAX_PARALLEL_DOWNLOADS, revisions.length) }, worker);
+  await Promise.all(workers);
+  return results;
 }

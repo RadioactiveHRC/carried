@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-type Revision = { id: string; modifiedTime: string; author: { key: string; name: string } };
+import type { Analysis } from "@/lib/attribution";
 
 export default function ResultsPage() {
   // useSearchParams must sit inside <Suspense> with Next 16.
@@ -16,7 +16,7 @@ export default function ResultsPage() {
 
 function RevisionList() {
   const url = useSearchParams().get("url") ?? "";
-  const [revisions, setRevisions] = useState<Revision[] | null>(null);
+  const [revisions, setRevisions] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -28,7 +28,7 @@ function RevisionList() {
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
-        setRevisions(data.revisions);
+        setRevisions(data);
       })
       .catch((e: Error) => setError(e.message));
   }, [url]);
@@ -37,9 +37,9 @@ function RevisionList() {
   if (!revisions) return <p className="p-8">Reading revision history…</p>;
   return (
     <ul className="p-8">
-      {revisions.map((r) => (
-        <li key={r.id}>
-          {new Date(r.modifiedTime).toLocaleString()} — {r.author.name}
+      {revisions.people.map((p) => (
+        <li key={p.key}>
+          {p.name}: +{p.wordsAdded} / -{p.wordsRemoved} words ({Math.round(p.share * 100)}%)
         </li>
       ))}
     </ul>
