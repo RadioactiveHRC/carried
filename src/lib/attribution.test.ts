@@ -3,7 +3,12 @@ import {
   attribute,
   countSessions,
   countWordChanges,
+  dayIn,
+  lastMinuteFlags,
+  lastMinuteShares,
   personFromUser,
+  wordsPerDay,
+  type EditEvent,
   type Person,
   type RevisionInput,
 } from "./attribution";
@@ -131,5 +136,67 @@ describe("attribute", () => {
   it("handles empty input", () => {
     expect(attribute([])).toEqual({ people: [], events: [] });
     expect(attribute([], { truncated: true })).toEqual({ people: [], events: [] });
+  });
+});
+
+describe("wordsPerDay", () => {
+  const events: EditEvent[] = [
+    { time: "2026-12-20T03:00:00Z", personKey: "a", wordsAdded: 10, wordsRemoved: 0 },
+    { time: "2026-12-20T18:00:00Z", personKey: "b", wordsAdded: 5, wordsRemoved: 2 },
+    { time: "2026-12-22T18:00:00Z", personKey: "a", wordsAdded: 7, wordsRemoved: 0 },
+  ];
+
+  it("buckets days in the viewer's time zone", () => {
+    // 03:00 UTC on Dec 20 is still the evening of Dec 19 in Chicago.
+    expect(dayIn("2026-12-20T03:00:00Z", "America/Chicago")).toBe("2026-12-19");
+    expect(dayIn("2026-12-20T03:00:00Z", "UTC")).toBe("2026-12-20");
+    expect(dayIn("2026-12-20T18:00:00Z", "Asia/Tokyo")).toBe("2026-12-21");
+  });
+
+  it("adds up words per person per day and fills empty days", () => {
+    const utc = wordsPerDay(events, "UTC");
+    expect(utc.map((d) => d.day)).toEqual(["2026-12-20", "2026-12-21", "2026-12-22"]);
+    expect(utc[0]).toEqual({ day: "2026-12-20", total: 15, byPerson: { a: 10, b: 5 } });
+    expect(utc[1]).toEqual({ day: "2026-12-21", total: 0, byPerson: {} });
+
+    const chicago = wordsPerDay(events, "America/Chicago");
+    expect(chicago.map((d) => d.day)).toEqual(["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22"]);
+    expect(chicago[0].byPerson).toEqual({ a: 10 });
+  });
+
+  it("returns nothing for no events", () => {
+    expect(wordsPerDay([], "UTC")).toEqual([]);
+  });
+});
+
+describe("last-minute flag", () => {
+  const due = new Date("2026-12-22T23:59:00Z");
+  const events: EditEvent[] = [
+    // Kai: 40 early words, 60 in the last 24h -> 60% -> flagged
+    { time: "2026-12-15T12:00:00Z", personKey: "kai", wordsAdded: 40, wordsRemoved: 0 },
+    { time: "2026-12-22T20:00:00Z", personKey: "kai", wordsAdded: 60, wordsRemoved: 0 },
+    // Lee: 50 early, 50 late -> exactly 50% -> flagged
+    { time: "2026-12-10T12:00:00Z", personKey: "lee", wordsAdded: 50, wordsRemoved: 0 },
+    { time: "2026-12-22T01:00:00Z", personKey: "lee", wordsAdded: 50, wordsRemoved: 0 },
+    // Mo: 300 early, 100 late -> 25% -> not flagged
+    { time: "2026-12-12T12:00:00Z", personKey: "mo", wordsAdded: 300, wordsRemoved: 0 },
+    { time: "2026-12-22T22:00:00Z", personKey: "mo", wordsAdded: 100, wordsRemoved: 0 },
+    // Ned: edits just outside the window (25h before, and after the due date)
+    { time: "2026-12-21T22:59:00Z", personKey: "ned", wordsAdded: 80, wordsRemoved: 0 },
+    { time: "2026-12-23T08:00:00Z", personKey: "ned", wordsAdded: 20, wordsRemoved: 0 },
+    // Oz: only deleted words, never added any -> not flagged
+    { time: "2026-12-22T21:00:00Z", personKey: "oz", wordsAdded: 0, wordsRemoved: 30 },
+  ];
+
+  it("measures the share of words in the final 24 hours", () => {
+    const shares = lastMinuteShares(events, due);
+    expect(shares.get("kai")).toBeCloseTo(0.6);
+    expect(shares.get("mo")).toBeCloseTo(0.25);
+    expect(shares.get("ned")).toBe(0);
+    expect(shares.get("oz")).toBe(0);
+  });
+
+  it("flags people with 50% or more of their words in the final 24 hours", () => {
+    expect([...lastMinuteFlags(events, due)].sort()).toEqual(["kai", "lee"]);
   });
 });

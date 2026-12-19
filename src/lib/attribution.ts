@@ -202,6 +202,85 @@ export function attribute(
   return { people: sorted, events };
 }
 
+// ---------------------------------------------------------------------------
+// Timeline and "last-minute" flag (run in the browser)
+// ---------------------------------------------------------------------------
+
+/** One day on the timeline: words added that day, per person. */
+export type DayRow = { day: string; total: number; byPerson: Record<string, number> };
+
+/** The calendar day ("2026-12-20") a moment falls on in a time zone. */
+export function dayIn(iso: string, timeZone: string): string {
+  // The "en-CA" format happens to be YYYY-MM-DD, which sorts nicely.
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(
+    new Date(iso),
+  );
+}
+
+/** The day after "YYYY-MM-DD". */
+function nextDay(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Add up words per person per day, using the viewer's time zone so a
+ * 11 PM edit lands on the right day. Days with no edits are filled in with 0.
+ */
+export function wordsPerDay(events: EditEvent[], timeZone: string): DayRow[] {
+  if (events.length === 0) return [];
+  const rows = new Map<string, DayRow>();
+  for (const event of events) {
+    const day = dayIn(event.time, timeZone);
+    const row = rows.get(day) ?? { day, total: 0, byPerson: {} };
+    row.byPerson[event.personKey] = (row.byPerson[event.personKey] ?? 0) + event.wordsAdded;
+    row.total += event.wordsAdded;
+    rows.set(day, row);
+  }
+
+  // Walk from the first day to the last, filling gaps.
+  const days = [...rows.keys()].sort();
+  const result: DayRow[] = [];
+  for (let day = days[0]; day <= days[days.length - 1]; day = nextDay(day)) {
+    result.push(rows.get(day) ?? { day, total: 0, byPerson: {} });
+  }
+  return result;
+}
+
+/** Flag someone if at least this share of their words came in the final 24 hours. */
+export const LAST_MINUTE_SHARE = 0.5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * For each person, what share of their added words came in the 24 hours
+ * before the due date (from 0 to 1). People who added nothing get 0.
+ */
+export function lastMinuteShares(events: EditEvent[], due: Date): Map<string, number> {
+  const dueMs = due.getTime();
+  const total = new Map<string, number>();
+  const late = new Map<string, number>();
+  for (const event of events) {
+    total.set(event.personKey, (total.get(event.personKey) ?? 0) + event.wordsAdded);
+    const t = Date.parse(event.time);
+    if (t > dueMs - DAY_MS && t <= dueMs) {
+      late.set(event.personKey, (late.get(event.personKey) ?? 0) + event.wordsAdded);
+    }
+  }
+  const shares = new Map<string, number>();
+  for (const [key, words] of total) shares.set(key, words > 0 ? (late.get(key) ?? 0) / words : 0);
+  return shares;
+}
+
+/** The keys of everyone who did 50%+ of their writing in the final 24 hours. */
+export function lastMinuteFlags(events: EditEvent[], due: Date): Set<string> {
+  const flagged = new Set<string>();
+  for (const [key, share] of lastMinuteShares(events, due)) {
+    if (share >= LAST_MINUTE_SHARE) flagged.add(key);
+  }
+  return flagged;
+}
+
 /** Count sessions: a new one starts after a gap of more than 30 minutes. */
 export function countSessions(times: number[]): number {
   const sorted = [...times].sort((a, b) => a - b);
